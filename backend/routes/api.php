@@ -227,3 +227,67 @@ Route::post('/filings/{id}/review', function (Request $request, $id) {
         'new_status' => $data['decision'],
     ], 201);
 });
+
+Route::post('/filings/{id}/attachments', function (Request $request, $id) {
+    $data = $request->validate([
+        'filing_requirement_id' => 'required|integer',
+        'uploaded_by_user_id' => 'required|integer',
+        'file' => 'required|file|mimes:pdf,jpg,jpeg,png|max:10240', // max 10 MB
+    ]);
+
+    $requirement = DB::table('filing_requirement')
+        ->where('filing_requirement_id', $data['filing_requirement_id'])
+        ->where('filing_id', $id)
+        ->first();
+
+    if (!$requirement) {
+        return response()->json([
+            'message' => 'Filing requirement not found for this filing.',
+        ], 404);
+    }
+
+    $uploadedFile = $request->file('file');
+    $originalName = $uploadedFile->getClientOriginalName();
+    $extension = strtoupper($uploadedFile->getClientOriginalExtension());
+    $sizeBytes = $uploadedFile->getSize();
+
+    // Determine next version number for this requirement
+    $latestVersion = DB::table('attachment')
+        ->where('filing_requirement_id', $data['filing_requirement_id'])
+        ->max('version_no') ?? 0;
+    $nextVersion = $latestVersion + 1;
+
+    // Store file in backend/storage/app/public/uploads/filings/{id}/
+    $storedPath = $uploadedFile->storeAs(
+        "uploads/filings/{$id}",
+        "v{$nextVersion}_{$originalName}",
+        'public'
+    );
+
+    // Mark any previous attachments for this requirement as not current
+    DB::table('attachment')
+        ->where('filing_requirement_id', $data['filing_requirement_id'])
+        ->update(['is_current' => 0]);
+
+    $attachmentId = DB::table('attachment')->insertGetId([
+        'filing_requirement_id' => $data['filing_requirement_id'],
+        'uploaded_by_user_id' => $data['uploaded_by_user_id'],
+        'version_no' => $nextVersion,
+        'file_name' => $originalName,
+        'file_path' => '/storage/' . $storedPath,
+        'file_format' => $extension,
+        'file_size_bytes' => $sizeBytes,
+        'uploaded_at' => now(),
+        'is_current' => 1,
+    ]);
+
+    return response()->json([
+        'message' => 'Attachment uploaded successfully.',
+        'attachment_id' => $attachmentId,
+        'filing_id' => (int) $id,
+        'filing_requirement_id' => (int) $data['filing_requirement_id'],
+        'version_no' => $nextVersion,
+        'file_name' => $originalName,
+        'file_path' => '/storage/' . $storedPath,
+    ], 201);
+});

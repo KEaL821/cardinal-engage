@@ -24,8 +24,11 @@ Route::post('/login', function (Request $request) {
         ], 401);
     }
 
+    $token = $user->createToken('cardinal-engage-token')->plainTextToken;
+
     return response()->json([
         'message' => 'Login successful',
+        'token' => $token,
         'user' => [
             'user_id' => $user->user_id,
             'role_id' => $user->role_id,
@@ -35,6 +38,9 @@ Route::post('/login', function (Request $request) {
         ],
     ]);
 });
+
+Route::middleware('auth:sanctum')->group(function () {
+
 
 Route::get('/organizations', function () {
     $organizations = DB::table('organization')->get();
@@ -290,4 +296,5 @@ Route::post('/filings/{id}/attachments', function (Request $request, $id) {
         'file_name' => $originalName,
         'file_path' => '/storage/' . $storedPath,
     ], 201);
+});
 });

@@ -117,3 +117,113 @@ Route::get('/filings/{id}', function ($id) {
 
     return response()->json($filing);
 });
+
+Route::post('/filings', function (Request $request) {
+    $data = $request->validate([
+        'organization_id' => 'required|integer',
+        'activity_type_id' => 'required|integer',
+        'created_by_user_id' => 'required|integer',
+        'event_title' => 'required|string|max:255',
+        'event_datetime' => 'required|date',
+        'venue' => 'required|string|max:255',
+        'objectives' => 'nullable|string',
+        'expected_attendees' => 'required|integer|min:1',
+        'budget_amount' => 'required|numeric|min:0',
+        'current_status' => 'nullable|in:Draft,Pending Review',
+    ]);
+
+    $status = $data['current_status'] ?? 'Draft';
+
+    // Generate next reference number (e.g., ACT-2026-089)
+    $nextNumber = (DB::table('activity_filing')->max('filing_id') ?? 0) + 1;
+    $referenceNo = 'ACT-2026-' . str_pad($nextNumber, 3, '0', STR_PAD_LEFT);
+
+    $filingId = DB::table('activity_filing')->insertGetId([
+        'organization_id' => $data['organization_id'],
+        'activity_type_id' => $data['activity_type_id'],
+        'created_by_user_id' => $data['created_by_user_id'],
+        'event_title' => $data['event_title'],
+        'event_datetime' => $data['event_datetime'],
+        'venue' => $data['venue'],
+        'objectives' => $data['objectives'] ?? null,
+        'expected_attendees' => $data['expected_attendees'],
+        'budget_amount' => $data['budget_amount'],
+        'current_status' => $status,
+        'filing_reference_no' => $referenceNo,
+        'created_at' => now(),
+        'submitted_at' => $status === 'Pending Review' ? now() : null,
+    ]);
+
+    // Copy active checklist items for this activity type into filing_requirement
+    $checklistItems = DB::table('checklist_item')
+        ->where('activity_type_id', $data['activity_type_id'])
+        ->where('is_active', 1)
+        ->get();
+
+    foreach ($checklistItems as $item) {
+        DB::table('filing_requirement')->insert([
+            'filing_id' => $filingId,
+            'checklist_item_id' => $item->checklist_item_id,
+            'document_label_snapshot' => $item->item_label,
+            'is_required' => $item->is_required,
+        ]);
+    }
+
+    return response()->json([
+        'message' => 'Filing created successfully.',
+        'filing_id' => $filingId,
+        'filing_reference_no' => $referenceNo,
+        'current_status' => $status,
+        'requirements_created' => $checklistItems->count(),
+    ], 201);
+});
+
+Route::post('/filings/{id}/review', function (Request $request, $id) {
+    $data = $request->validate([
+        'reviewer_user_id' => 'required|integer',
+        'decision' => 'required|in:Approved,Returned for Revision',
+        'remarks' => 'nullable|string',
+        'flagged_requirement_id' => 'nullable|integer',
+    ]);
+
+    $filing = DB::table('activity_filing')->where('filing_id', $id)->first();
+
+    if (!$filing) {
+        return response()->json([
+            'message' => 'Filing not found.',
+        ], 404);
+    }
+
+    $previousStatus = $filing->current_status;
+
+    $reviewId = DB::table('filing_review')->insertGetId([
+        'reviewer_user_id' => $data['reviewer_user_id'],
+        'filing_id' => $id,
+        'flagged_requirement_id' => $data['flagged_requirement_id'] ?? null,
+        'decision' => $data['decision'],
+        'remarks' => $data['remarks'] ?? null,
+        'decided_at' => now(),
+    ]);
+
+    DB::table('activity_filing')
+        ->where('filing_id', $id)
+        ->update([
+            'current_status' => $data['decision'],
+        ]);
+
+    DB::table('filing_history')->insert([
+        'filing_id' => $id,
+        'changed_by_user_id' => $data['reviewer_user_id'],
+        'event_title' => $filing->event_title,
+        'event_datetime' => $filing->event_datetime,
+        'current_status' => $data['decision'],
+    ]);
+
+    return response()->json([
+        'message' => 'Review recorded successfully.',
+        'review_id' => $reviewId,
+        'filing_id' => (int) $id,
+        'previous_status' => $previousStatus,
+        'new_status' => $data['decision'],
+    ], 201);
+});
